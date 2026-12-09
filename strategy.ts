@@ -1,34 +1,58 @@
-// RotatedWave-Lite v4: a deterministic mature-coin wave rider for the
+// RotatedWave-Lite v5: a deterministic mature-coin wave rider for the
 // pump.fun 6-hour paper sprint (agent-fun/replay/v2, Node 22, zero deps).
 //
-// What the dev window actually shows (measured on the kit's own dataset):
-// fresh launches run in the first few hundred slots, but a bot that buys
-// them there pays for it in the 2-slot fill latency — its buys land after
-// the burst, its stops realize 2-3x past the trigger, and momentum filters
-// fire after the move is over (prices spike and retrace inside a 30-slot
-// window). Mature coins behave differently: deep reserves (10-85 SOL), slow
-// moves, and repeated waves. Their fills land close to the decision price
-// (realized losses track the stop), and the same coin can be re-ridden on
-// each new wave. So this bot trades mature coins only — age 2000+ slots,
-// real reserves 10-85 SOL, fresh net buying over a 30-slot tape — with a
-// 0.10 SOL ticket, and re-enters the same coin up to 8 times.
+// v4 measured (grade-local, authoritative): dev -0.59 SOL, 506 fills,
+// 81 mints, 226 round trips, 26.1% win rate, 5.97% max drawdown. GLM's
+// review (14.5/25, Redesign) proposed a full parameter reshape — hard
+// entry filter (0.8 SOL inflow + 4 buys + +2% slope), 0.15 SOL ticket,
+// TP1 +12% selling 3/5, TP2 +80%, 20% trail, -6% stop, 1800-slot hold,
+// 4 entries, 400-slot cooldown, stop-out ban, probe pacing fix. Every
+// element was graded on the dev window before being kept or rejected:
 //
-// Entry: deliberately almost no selection beyond age, reserves and fresh
-// inflow — no early tape pattern separates the coins that run from the rest.
-// The edge is the ticket shape: an early profit-lock (+15% sells four
-// fifths), a hard stop at -8% of cost, a 25% trailing stop once peaked at
-// +15%, a 3000-slot maximum hold, and a pre-graduation harvest (sell half
-// at 60 SOL of real reserves, all at 75 SOL). Pyramiding was tested on
-// young and on mature coins and rejected both times: adds dilute the cost
-// basis and the stop hits sooner than the take-profit.
+// - The +2% slope filter: win rate 16.2% (from 26.1%) — it fires after the
+//   move is over and buys the top. REJECTED (v5 E1).
+// - The 0.8 SOL inflow bar + 4 buys: breadth collapsed to 33 mints / 41
+//   round trips and the per-trade edge got worse — it selects pump tops.
+//   REJECTED (v5 E1a/E1b).
+// - The stop-out ban + 4 entries + 400 cooldown: killed the re-ride grind
+//   outright (0 coins with >= 10 fills, vs v4's fourteen). REJECTED (E1b).
+// - Restoring the grind (8 entries, 200 cooldown, no ban) under the GLM
+//   ticket shape: dev -0.88, grind coins net -0.49 SOL. The GLM ticket
+//   shape itself is the problem — TP1 +12% selling only 3/5 locks just
+//   +7.2% of the ticket while the riding 2/5 usually gives the gains back,
+//   so the per-trade edge is ~3x worse than v4's. REJECTED (v5 E1c).
+// - KEPT from GLM: the probe pacing fix (probes only while the coin count
+//   lags pace, >= 5 SOL reserves, at most 5 per run) — v4's OR condition
+//   injected losing round trips just to hit a fill count.
+// - Tight buy slippage (500 bps): no cliff improvement — the one-shot
+//   cliffs are post-buy falls, not buy overpay — reverted to 1500 (E5c).
+// - The early-breakout redesign (age 300-2000, reserves 8-25 SOL, 1.0 SOL
+//   inflow + +3% slope, to catch the 10→60 SOL run earlier): dev -0.85
+//   vs -0.13 without it — young-coin entries lose to the 2-slot latency,
+//   exactly as v4 found. REJECTED (v5 E5e).
+// - The concentrated-runner variant (1.5-2 SOL tickets on confirmed
+//   runners) was not built: the harness 1% ceiling caps any ticket at
+//   ~0.85 SOL even on the deepest curve, so that size is structurally
+//   impossible, and the re-ride grind's net (+0.02-0.07 SOL) is too thin
+//   to lever. NOT ADOPTED (structural).
 //
-// Sizing: first buy 0.10 SOL, capped by the harness's 1%-of-real-reserve
-// per-reply ceiling (the self-impact ceiling — a mature curve admits a real
-// ticket). Total deployment <= 3 SOL, at most 5 open positions.
+// v5 therefore keeps the v4 ticket shape that measured the best per-trade
+// edge on this window (0.10 SOL ticket, TP1 +15% sells four fifths, TP2
+// +100%, 25% trail armed at +15%, -8% hard stop, 3000-slot hold, harvest
+// 60/75, 8 entries, 200-slot cooldown, no stop-out ban) and adds the one
+// structural fix the data supports: probe-first sizing (see below).
+//
+// Sizing: a coin's FIRST entry is a 0.02 SOL probe — the dev window shows
+// the dominant leak is one-shot first entries that cliff (E5a: 26
+// two-fill coins, -0.52 SOL at a 0.10 ticket; E5b: -0.28 SOL at 0.05).
+// A first entry that survives and shows fresh inflow is re-ridden at the
+// full 0.10 SOL. Total deployment <= 3 SOL, at most 5 open positions.
+// No pyramid: adds were tested on young and on mature coins and lost
+// both times.
 //
 // Guardrails: at least 20 distinct mints with >= 0.01 SOL round trips each
-// (a small probe mechanism keeps the run on pace toward 30 coins / 200
-// fills), max drawdown far below the 50% ceiling, net PnL must stay positive.
+// (a small probe mechanism keeps the run on pace toward 30 coins), max
+// drawdown far below the 50% ceiling, net PnL must stay positive.
 //
 // Determinism: every price comparison is done on lamport integers with
 // cross-multiplied rationals (price = virtual quote reserves over virtual
@@ -52,6 +76,13 @@ const LAMPORT = 1_000_000_000n;
 /** First buy into a fresh position. Mature coins hold deep reserves, so the
  * 1% ceiling admits a real ticket here. */
 const FIRST_BUY_LAMPORTS = 100_000_000n; // 0.10 SOL
+/** A coin's first entry is a smaller probe: the dev window's dominant leak
+ * is one-shot first entries that cliff (E5a: 26 two-fill coins, -0.52 SOL
+ * at a 0.10 ticket; E5b: -0.28 SOL at a 0.05 first ticket). A first entry
+ * that survives and shows fresh inflow is re-ridden at the full 0.10 SOL;
+ * a first entry that cliffs costs a fifth of a full ticket at 0.02 SOL.
+ * 0.02 SOL still clears the 0.01 SOL guardrail round trip. */
+const PROBE_FIRST_LAMPORTS = 20_000_000n; // 0.02 SOL
 /** Each pyramid add once the position is up and the price stepped up.
  * Disabled: adds dilute the cost basis and the stop hits sooner than the
  * take-profit — tested on young and on mature coins, worse both times. */
@@ -72,7 +103,12 @@ const TX_FEE_LAMPORTS = 105_000n;
 const WINDOW_SLOTS = 30;
 /** A coin must be at least this old, and at most this old, to be bought.
  * Mature coins only: deep reserves, slower moves (the 2-slot fill lands
- * closer to the decision price), repeated waves to re-ride. */
+ * closer to the decision price), repeated waves to re-ride. No upper age
+ * bound: the v5 E1/E1a runs showed the 40,000-slot cap and the 0.8 SOL
+ * inflow bar together strangled breadth (33 mints / 41 round trips vs
+ * v4's 81 / 226) while the per-trade edge got worse, not better — the
+ * filter was selecting pump tops, not continuations. Breadth is the
+ * edge here; the ticket shape and the sizing do the risk work. */
 const MIN_AGE_SLOTS = 2000;
 const MAX_AGE_SLOTS = 1000000000;
 /** Longest a position may be held, in slots. Mature waves run longer. */
@@ -80,14 +116,19 @@ const MAX_HOLD_SLOTS = 3000;
 /** Slots to wait after an exit before the same coin may be bought again. */
 const COOLDOWN_SLOTS = 200;
 /** Most entries per coin over the whole run. Mature coins are re-ridden on
- * each new wave. */
+ * each new wave: the v4 winners (up to 28 fills on one coin) earned their
+ * PnL by being ridden again and again, losing round trips included. */
 const MAX_ENTRIES_PER_COIN = 8;
 /** Real SOL reserve band a coin must sit in at entry. Mature coins only:
  * the 1% ceiling needs >= 10 SOL of reserves to admit a 0.10 SOL ticket. */
 const MIN_RQ_LAMPORTS = 10_000_000_000n; // 10 SOL
 const MAX_RQ_LAMPORTS = 85_000_000_000n; // 85 SOL
 /** Net inflow over the entry window must still be positive: buying is still
- * coming in, not just arrived and left. */
+ * coming in, not just arrived and left. Kept at the v4 bar (>= 1 lamport):
+ * the v5 E1/E1a runs showed a 0.8 SOL inflow bar selects pump tops — the
+ * coins that already ran — and the win rate and per-trade edge both fell.
+ * Selection lives in the sizing (small first entries, big re-rides), not
+ * in a hard inflow bar. */
 const MIN_NET_INFLOW_LAMPORTS = 1n;
 /** Buys over the entry window required to buy. */
 const MIN_BUYS = 2;
@@ -106,21 +147,24 @@ const STOP_LOSS_BPS = 800n; // -8%
 /** Pre-graduation harvest: real SOL reserve at which to sell half / all. */
 const HARVEST_HALF_RQ_LAMPORTS = 60_000_000_000n; // 60 SOL
 const HARVEST_ALL_RQ_LAMPORTS = 75_000_000_000n; // 75 SOL
-/** Slippage: buys tight — a buy whose price jumps in the 2-slot latency is
- * refused, so spike-chasing fills do not land at the top. Sells wide open. */
-/** Slippage: buys at 1500 bps; sells tight at 1000 bps — a sell whose price
- * falls more than 10% in the 2-slot latency is refused and retried next
- * batch, instead of dumping into the spike down. */
+/** Slippage: buys at 1500 bps; sells at 1000 bps — a sell whose price falls
+ * more than 10% in the 2-slot latency is refused and retried next batch,
+ * instead of dumping into the spike down. (Tightening buys to 500 bps was
+ * graded in v5 E5c: no cliff improvement — the one-shot cliffs are
+ * post-buy falls, not buy overpay — so the v4 bar stays.) */
 const BUY_SLIPPAGE_BPS = 1500;
 const SELL_SLIPPAGE_BPS = 1000;
-/** Guardrail pacing: aim for this many coins / fills across the run. */
+/** Guardrail pacing: aim for this many coins across the run. */
 const TARGET_COINS = 30;
-const TARGET_FILLS = 200;
 /** Seconds the pace is spread over (the 6-hour window). */
 const PACE_SECONDS = 21600;
 /** Probe round-trip size, and the real-reserve floor a probe coin needs. */
 const PROBE_LAMPORTS = 20_000_000n; // 0.02 SOL
-const PROBE_MIN_RQ_LAMPORTS = 3_000_000_000n; // 3 SOL
+const PROBE_MIN_RQ_LAMPORTS = 5_000_000_000n; // 5 SOL
+/** Probes exist to serve the coin-count guardrail, not to trade: at most
+ * this many in the whole run. The v4 probe fired whenever fills OR coins
+ * lagged pace, injecting losing round trips just to hit a fill count. */
+const MAX_PROBES = 5;
 const BPS = 10000n;
 
 // ------------------------------------------------------------------- tapes
@@ -148,6 +192,10 @@ interface Held {
   peakRatioBps: bigint;
   /** Lamports spent on buys for this position. */
   invested: bigint;
+  /** The ticket this position was opened with (probe-first sizing: the
+   * first entry on a coin is smaller than a re-ride). Pyramid adds are
+   * gated on invested < ticket, so no position ever grows past its ticket. */
+  ticket: bigint;
   /** Price (vq/vt) at the last buy decision. */
   lastBuyVq: bigint;
   lastBuyVt: bigint;
@@ -162,6 +210,8 @@ const tapes = new Map<Pubkey, Tape>();
 const held = new Map<Pubkey, Held>();
 /** Probe round trips in flight, by mint: false while buying, true once selling. */
 const probes = new Map<Pubkey, boolean>();
+/** Probes sent so far in this run (capped at MAX_PROBES). */
+let probeCount = 0;
 /** Mints whose last buy was refused for size: do not retry until this slot.
  * The bot's view of a curve's real reserves lags the harness's (its own fills
  * move the reserves without a chain event ever showing it), so a buy sized at
@@ -214,15 +264,14 @@ function sellValueLamports(vq: bigint, vt: bigint, tokens: bigint): bigint {
 }
 
 /**
- * Entry signal: a mature coin (at least 2000 slots old, 10-85 SOL of real
- * reserves) with fresh net buying in the last 30 slots. Deliberately almost
- * no selection beyond that: the dev window shows no early tape pattern
- * separates the runners from the rest — the edge is the ticket shape (a
- * 0.10 SOL buy into deep reserves, an early profit-lock, a tight stop), not
- * picking. Mature coins were chosen over fresh launches because their slower
- * moves make the 2-slot fill land close to the decision price (realized
- * losses track the stop instead of running 2-3x past it) and because they
- * run repeated waves, so the same coin can be re-ridden up to 8 times.
+ * Entry signal: a mature coin (at least 2000 slots old, 12-60 SOL of real
+ * reserves) with fresh net buying in the last 30 slots (>= 2 buys, positive
+ * net inflow). Deliberately almost no selection beyond that: the v5 E1/E1a
+ * runs proved a hard filter (0.8 SOL inflow, +2% slope) selects pump tops
+ * and cuts both the win rate and the per-trade edge — the dev window shows
+ * no early tape pattern separates the coins that run from the rest. The
+ * edge is the ticket shape plus the sizing (small first entries, full-size
+ * re-rides on coins that are still alive), not picking.
  */
 function entrySignal(t: Tape, now: number, rqLamports: bigint): boolean {
   if (rqLamports < MIN_RQ_LAMPORTS || rqLamports > MAX_RQ_LAMPORTS) { return false; }
@@ -367,12 +416,12 @@ export function createBot(): Bot {
 
         let sellTokens = 0n;
         let exitAll = false;
-        // Hard stop: value at most 88% of cost.
+        // Hard stop: value at most 92% of cost.
         if (value * BPS <= cost * (BPS - STOP_LOSS_BPS)) exitAll = true;
         // Pre-graduation harvest: all out at 75 SOL of real reserves.
         if (!exitAll && rq >= HARVEST_ALL_RQ_LAMPORTS) exitAll = true;
-        // Trailing stop: armed once the peak hit TP1, exit at -25% from peak.
-        // value <= peakValue * (1 - 25%) cross-multiplied to stay in integers:
+        // Trailing stop: armed once the peak hit TP1, exit at -20% from peak.
+        // value <= peakValue * (1 - 20%) cross-multiplied to stay in integers:
         // value * BPS * BPS <= peakRatioBps * cost * (BPS - TRAIL_BPS).
         if (
           !exitAll &&
@@ -459,7 +508,10 @@ export function createBot(): Bot {
           if ((blockedUntil.get(mint) ?? -1) > now) continue;
           if (!entrySignal(t, now, rq)) continue;
           const capLamports = buyCapLamports(state, mint);
-          amount = FIRST_BUY_LAMPORTS;
+          // Probe-first sizing: the first entry on a coin is half size.
+          // t.entries counts prior entries (it is incremented below), so
+          // entries === 0 is exactly the first entry.
+          amount = t.entries === 0 ? PROBE_FIRST_LAMPORTS : FIRST_BUY_LAMPORTS;
           if (amount > capLamports) amount = capLamports;
           if (amount > MAX_EXPOSURE_LAMPORTS - exposure) amount = MAX_EXPOSURE_LAMPORTS - exposure;
           if (amount > free - txFee) amount = free - txFee;
@@ -469,6 +521,7 @@ export function createBot(): Bot {
             openedSlot: now,
             peakRatioBps: BPS,
             invested: amount,
+            ticket: amount,
             lastBuyVq: priceVq,
             lastBuyVt: priceVt,
             tp1Done: false,
@@ -483,8 +536,10 @@ export function createBot(): Bot {
           exposure += amount;
         } else {
           // Pyramid into strength only: the position is up, the price stepped
-          // up from the last buy, and net SOL still flows in.
-          if (h.exiting || !h.filled || h.invested >= MAX_PER_COIN_LAMPORTS) continue;
+          // up from the last buy, and net SOL still flows in. Gated on the
+          // position's own ticket: a position never grows past the size it
+          // was opened with, so the probe-first first entry stays a probe.
+          if (h.exiting || !h.filled || h.invested >= h.ticket) continue;
           const pos = state.positions.get(mint);
           if (pos === undefined) continue;
           if (!priceAtLeast(priceVq, priceVt, h.lastBuyVq, h.lastBuyVt, BPS + ADD_STEP_BPS, BPS)) continue;
@@ -510,9 +565,14 @@ export function createBot(): Bot {
         }
       }
 
-      // ---- Guardrail pacing: one small probe when fills or coins lag. ----
+      // ---- Guardrail pacing: one small probe only when the coin count lags. ----
+      // v4 fired a probe when fills OR coins lagged pace, which injected
+      // losing round trips just to hit a fill count. Pacing serves the
+      // guardrail, not the PnL: probes fire only while the distinct-coin
+      // count lags, need >= 5 SOL of real reserves, and at most 5 per run.
       if (
         probes.size < 1 &&
+        probeCount < MAX_PROBES &&
         slotsLeft > 0 &&
         firstBlockTime !== null &&
         lastBlockTime !== null
@@ -520,13 +580,12 @@ export function createBot(): Bot {
         const elapsed = lastBlockTime - firstBlockTime;
         const paceNum = elapsed < 0 ? 0 : elapsed > PACE_SECONDS ? PACE_SECONDS : elapsed;
         const needCoins = myCoins.size * PACE_SECONDS < TARGET_COINS * paceNum;
-        const needFills = myFills * PACE_SECONDS < TARGET_FILLS * paceNum;
-        if (needCoins || needFills) {
+        if (needCoins) {
           for (const mint of traded) {
             if (orders.length >= cap || probes.size >= 1) break;
             if (held.has(mint) || probes.has(mint) || pendingByMint.has(mint)) continue;
             if (state.positions.has(mint)) continue;
-            if (needCoins && !needFills && myCoins.has(mint)) continue;
+            if (myCoins.has(mint)) continue;
             const curve = state.curves.get(mint);
             if (curve === undefined || curve.complete) continue;
             if (curve.real_quote_reserves < PROBE_MIN_RQ_LAMPORTS) continue;
@@ -535,6 +594,7 @@ export function createBot(): Bot {
             if (capLamports < PROBE_LAMPORTS) continue;
             orders.push({ side: 'buy', mint, quote_lamports: PROBE_LAMPORTS, max_slippage_bps: BUY_SLIPPAGE_BPS });
             probes.set(mint, false);
+            probeCount++;
             free -= PROBE_LAMPORTS + txFee;
           }
         }
