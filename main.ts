@@ -59,7 +59,7 @@ import {
 /** Lamports in one SOL. */
 const LAMPORT = 1_000_000_000n;
 /** First buy into a fresh position. */
-const FIRST_BUY_LAMPORTS = 60_000_000n; // 0.06 SOL
+const FIRST_BUY_LAMPORTS = 500_000_000n; // 0.5 SOL — TEMP PROBE, will revert
 /** Each pyramid add once the position is up and the price stepped up. */
 const ADD_BUY_LAMPORTS = 30_000_000n; // 0.03 SOL
 /** Most SOL ever put into one coin. */
