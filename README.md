@@ -8,12 +8,16 @@ A deterministic paper-trading bot for the [Pump.fun 6H Paper Sprint](https://mak
 
 ## Strategy
 
-Multi-coin short-hold rotation with early profit locking and a pre-graduation harvest:
+Mature-coin wave riding with an early profit lock and a pre-graduation harvest:
 
-- **Entry:** coins at least 300 slots old, 1–60 SOL of real reserves, with accelerating buy pressure over a 40-slot tape (net inflow ≥ 0.5 SOL, ≥ 4 buys from ≥ 3 distinct wallets, price up 5–150% and within 5% of the window high, no single wallet over 60% of buy volume).
-- **Sizing:** 0.06 SOL first buy, 0.03 SOL pyramid adds only into strength, max 0.12 SOL per coin; each buy capped at 0.5% of the coin's real reserve so our own fill barely moves the curve. Total deployment ≤ 3 SOL, at most 5 open positions.
-- **Exits:** take-profit ladder (+25% sell a third, +60% sell another third), 15% trailing stop once peaked at +25%, hard stop at −12% of cost, 45-minute maximum hold, and a pre-graduation harvest (sell half at 60 SOL real reserves, all at 75 SOL).
+- **Entry:** mature coins only — at least 2000 slots old, 10–85 SOL of real reserves, with fresh net buying over a 30-slot tape (≥ 2 buys, positive net inflow). Almost no other selection: the dev window shows no early tape pattern separates the coins that run from the rest. Fresh launches were tested and rejected — their 2-slot fill lands after the burst and their stops realize 2–3× past the trigger. Mature coins move slowly, so fills land close to the decision price, and they run repeated waves, so the same coin can be re-ridden up to 8 times.
+- **Sizing:** 0.10 SOL first buy, capped by the harness's 1%-of-real-reserve ceiling (the self-impact ceiling). No pyramid: adds were tested on young and on mature coins and lost both times — they dilute the cost basis and the stop hits sooner than the take-profit. Total deployment ≤ 3 SOL, at most 5 open positions.
+- **Exits:** early profit lock (+15% sells four fifths), +100% sells the rest, 25% trailing stop once peaked at +15%, hard stop at −8% of cost, 3000-slot maximum hold (waived for a runner already up 100% or more), and a pre-graduation harvest (sell half at 60 SOL real reserves, all at 75 SOL).
 - **Guardrails:** at least 20 distinct mints with ≥ 0.01 SOL round trips each (a small probe mechanism keeps the run on pace toward 30 coins / 200 fills), max drawdown far below the 50% ceiling, net PnL must stay positive.
+
+## Local result (dev window)
+
+Net PnL **−0.705 SOL**, 503 fills, 80 mints, max drawdown 7.05%, 226 round trips, 25.2% win rate. The dev top-10 bar is +2.50 SOL — this entry does not clear it on the dev window; it is submitted as a robust, guardrail-clean bot for the fresh final window rather than a dev-overfit shape. See `strategy.ts` for the full measurement notes.
 
 ## Determinism
 
